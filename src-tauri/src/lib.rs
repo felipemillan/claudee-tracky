@@ -5,6 +5,7 @@ mod polling;
 mod notifications;
 mod commands;
 mod tray;
+mod keepawake;
 pub mod antigravity;
 
 use tokio::sync::mpsc;
@@ -21,6 +22,9 @@ pub fn run() {
     // Create shared PollingManager state
     let polling_manager = polling::PollingManager::new(refresh_tx, None);
 
+    // Create shared KeepAwakeManager state
+    let keep_awake_manager = keepawake::KeepAwakeManager::new();
+
     tauri::Builder::default()
         // Register plugins
         .plugin(tauri_plugin_opener::init())
@@ -33,6 +37,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         // Manage shared state
         .manage(polling_manager)
+        .manage(keep_awake_manager)
         // Set invoke handlers
         .invoke_handler(tauri::generate_handler![
             commands::get_app_settings,
@@ -46,6 +51,9 @@ pub fn run() {
             commands::open_dashboard_window,
             commands::hide_popup,
             commands::get_claude_cli_analytics,
+            keepawake::start_keep_awake,
+            keepawake::stop_keep_awake,
+            keepawake::get_keep_awake_status,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -106,6 +114,8 @@ pub fn run() {
                         seven_day_sonnet_utilization: None,
                         five_hour_reset_in: None,
                         seven_day_reset_in: None,
+                        five_hour_resets_at: None,
+                        seven_day_resets_at: None,
                         plan: "pro".to_string(), // will be updated on first successful poll
                         last_updated: last_entry.timestamp.clone(),
                         status: "active".to_string(),
@@ -132,10 +142,24 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
-            // Keep the application running in the system tray when windows are closed
-            if let RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
+        .run(|app_handle, event| {
+            match event {
+                // Keep the application running in the system tray when windows are closed.
+                // A window-driven exit carries no code; an explicit app.exit(n) — which is what
+                // the popup's Quit button triggers — carries Some(n). Vetoing that too made Quit
+                // a silent no-op: prevent_exit() cancels without erroring, so the frontend saw
+                // a resolved promise and had nothing to report.
+                RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                    api.prevent_exit();
+                }
+                // Belt-and-suspenders: make sure no `caffeinate` child survives us.
+                // (It already self-terminates via `-w <our_pid>`, but kill it explicitly too.)
+                RunEvent::Exit => {
+                    if let Some(state) = app_handle.try_state::<keepawake::KeepAwakeManager>() {
+                        state.shutdown();
+                    }
+                }
+                _ => {}
             }
         });
 }

@@ -16,6 +16,45 @@ pub struct PollingState {
 /// How long a keychain-sourced credential stays cached before we ask the OS again.
 const OAUTH_CACHE_TTL: Duration = Duration::from_secs(300);
 
+/// On a failed poll, returns the previous snapshot's reset countdowns and their raw
+/// RFC3339 timestamps, recomputed against the current time so the carried value keeps
+/// ticking instead of freezing at whatever it read when the last poll succeeded.
+///
+/// The freshness guard is the raw `resets_at` timestamp itself, deliberately not the age
+/// of the previous snapshot: every failure branch stamps a fresh `last_updated`, so a
+/// snapshot-age check would be renewed by the very failures it exists to expire and would
+/// never fire while polling is running. Once a window has elapsed we drop to `None`
+/// (rendered as "N/A") rather than assert a countdown we have no successful poll to back.
+fn carry_forward_resets(
+    previous: &Option<UsageSnapshot>,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let Some(snapshot) = previous else {
+        return (None, None, None, None);
+    };
+
+    let carry = |resets_at: &Option<String>| -> (Option<String>, Option<String>) {
+        let Some(raw) = resets_at.as_deref() else {
+            return (None, None);
+        };
+        match crate::network::format_reset_time(raw) {
+            // "now" means the window already elapsed; the next one is unknowable until a
+            // poll succeeds, so show nothing rather than a stale or zeroed countdown.
+            Some(countdown) if countdown != "now" => (Some(countdown), Some(raw.to_string())),
+            _ => (None, None),
+        }
+    };
+
+    let (five_hour_reset_in, five_hour_resets_at) = carry(&snapshot.five_hour_resets_at);
+    let (seven_day_reset_in, seven_day_resets_at) = carry(&snapshot.seven_day_resets_at);
+
+    (
+        five_hour_reset_in,
+        seven_day_reset_in,
+        five_hour_resets_at,
+        seven_day_resets_at,
+    )
+}
+
 /// Returns cached OAuth credentials if still fresh, otherwise hits the keychain once and caches the result.
 fn get_cached_oauth(state: &mut PollingState) -> Result<crate::keychain::ClaudeAiOauth, String> {
     let is_fresh = state.cached_oauth.is_some()
@@ -140,12 +179,18 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
             state.is_refreshing = false;
             
             let plan = state.current_snapshot.as_ref().map(|s| s.plan.clone()).unwrap_or_else(|| "pro".to_string());
+            // No session, so no basis for a countdown: these branches also zero utilization
+            // and spend, and carrying a reset forward next to a 0% bar would contradict it.
+            let (five_hour_reset_in, seven_day_reset_in, five_hour_resets_at, seven_day_resets_at) =
+                (None, None, None, None);
             let snapshot = UsageSnapshot {
                 five_hour_utilization: 0,
                 seven_day_utilization: 0,
                 seven_day_sonnet_utilization: None,
-                five_hour_reset_in: None,
-                seven_day_reset_in: None,
+                five_hour_reset_in,
+                seven_day_reset_in,
+                five_hour_resets_at,
+                seven_day_resets_at,
                 plan: plan.clone(),
                 last_updated: chrono::Local::now().to_rfc3339(),
                 status: "unauthenticated".to_string(),
@@ -181,6 +226,10 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
             let five_hour_reset = resp.five_hour.as_ref().and_then(|x| crate::network::format_reset_time(&x.resets_at));
             let seven_day_reset = resp.seven_day.as_ref().and_then(|x| crate::network::format_reset_time(&x.resets_at));
 
+            // Raw timestamps forwarded verbatim so the popup can tick a live countdown
+            let five_hour_resets_at = resp.five_hour.as_ref().map(|x| x.resets_at.clone());
+            let seven_day_resets_at = resp.seven_day.as_ref().map(|x| x.resets_at.clone());
+
             // Extract plan from credentials already resolved in step 3 (no extra keychain hit)
             let plan = resolved_oauth.as_ref()
                 .and_then(|oauth| oauth.subscription_type.clone())
@@ -204,6 +253,8 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
                 seven_day_sonnet_utilization: seven_day_sonnet_util,
                 five_hour_reset_in: five_hour_reset,
                 seven_day_reset_in: seven_day_reset,
+                five_hour_resets_at,
+                seven_day_resets_at,
                 plan: plan.clone(),
                 last_updated: chrono::Local::now().to_rfc3339(),
                 status: "active".to_string(),
@@ -245,12 +296,18 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
             state.cached_oauth_at = None;
 
             let plan = state.current_snapshot.as_ref().map(|s| s.plan.clone()).unwrap_or_else(|| "pro".to_string());
+            // No session, so no basis for a countdown: these branches also zero utilization
+            // and spend, and carrying a reset forward next to a 0% bar would contradict it.
+            let (five_hour_reset_in, seven_day_reset_in, five_hour_resets_at, seven_day_resets_at) =
+                (None, None, None, None);
             let snapshot = UsageSnapshot {
                 five_hour_utilization: 0,
                 seven_day_utilization: 0,
                 seven_day_sonnet_utilization: None,
-                five_hour_reset_in: None,
-                seven_day_reset_in: None,
+                five_hour_reset_in,
+                seven_day_reset_in,
+                five_hour_resets_at,
+                seven_day_resets_at,
                 plan: plan.clone(),
                 last_updated: chrono::Local::now().to_rfc3339(),
                 status: "unauthenticated".to_string(),
@@ -270,12 +327,15 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
             state.consecutive_failures += 1;
             
             let plan = state.current_snapshot.as_ref().map(|s| s.plan.clone()).unwrap_or_else(|| "pro".to_string());
+            let (five_hour_reset_in, seven_day_reset_in, five_hour_resets_at, seven_day_resets_at) = carry_forward_resets(&state.current_snapshot);
             let snapshot = UsageSnapshot {
                 five_hour_utilization: state.current_snapshot.as_ref().map(|s| s.five_hour_utilization).unwrap_or(0),
                 seven_day_utilization: state.current_snapshot.as_ref().map(|s| s.seven_day_utilization).unwrap_or(0),
                 seven_day_sonnet_utilization: state.current_snapshot.as_ref().and_then(|s| s.seven_day_sonnet_utilization),
-                five_hour_reset_in: None,
-                seven_day_reset_in: None,
+                five_hour_reset_in,
+                seven_day_reset_in,
+                five_hour_resets_at,
+                seven_day_resets_at,
                 plan: plan.clone(),
                 last_updated: chrono::Local::now().to_rfc3339(),
                 status: "rate_limited".to_string(),
@@ -295,12 +355,15 @@ async fn perform_poll(app_handle: &AppHandle, state_lock: &Arc<Mutex<PollingStat
 
             if state.consecutive_failures >= 3 {
                 let plan = state.current_snapshot.as_ref().map(|s| s.plan.clone()).unwrap_or_else(|| "pro".to_string());
+                let (five_hour_reset_in, seven_day_reset_in, five_hour_resets_at, seven_day_resets_at) = carry_forward_resets(&state.current_snapshot);
                 let snapshot = UsageSnapshot {
                     five_hour_utilization: state.current_snapshot.as_ref().map(|s| s.five_hour_utilization).unwrap_or(0),
                     seven_day_utilization: state.current_snapshot.as_ref().map(|s| s.seven_day_utilization).unwrap_or(0),
                     seven_day_sonnet_utilization: state.current_snapshot.as_ref().and_then(|s| s.seven_day_sonnet_utilization),
-                    five_hour_reset_in: None,
-                    seven_day_reset_in: None,
+                    five_hour_reset_in,
+                    seven_day_reset_in,
+                    five_hour_resets_at,
+                    seven_day_resets_at,
                     plan: plan.clone(),
                     last_updated: chrono::Local::now().to_rfc3339(),
                     status: "offline".to_string(),

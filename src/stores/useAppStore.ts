@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import { Settings, UsageSnapshot, HistoryEntry, LogEntry } from "../types";
+import { Settings, UsageSnapshot, HistoryEntry, LogEntry, KeepAwakeStatus } from "../types";
 
 interface AppState {
   snapshot: UsageSnapshot | null;
@@ -8,13 +8,15 @@ interface AppState {
   settings: Settings | null;
   logs: LogEntry[];
   isRefreshing: boolean;
-  
+  keepAwake: KeepAwakeStatus | null;
+
   // Actions
   setSnapshot: (snapshot: UsageSnapshot) => void;
   setHistory: (history: HistoryEntry[]) => void;
   setIsRefreshing: (isRefreshing: boolean) => void;
   setLogs: (logs: LogEntry[]) => void;
-  
+  setKeepAwake: (status: KeepAwakeStatus) => void;
+
   fetchSettings: () => Promise<Settings>;
   saveSettings: (settings: Settings) => Promise<void>;
   fetchHistory: () => Promise<HistoryEntry[]>;
@@ -23,6 +25,9 @@ interface AppState {
   forceRefresh: () => Promise<void>;
   fetchCurrentState: () => Promise<UsageSnapshot | null>;
   exportCsv: (filePath: string) => Promise<void>;
+  fetchKeepAwakeStatus: () => Promise<KeepAwakeStatus | null>;
+  startKeepAwake: (mode: "unlimited" | "timed", durationMinutes?: number) => Promise<void>;
+  stopKeepAwake: () => Promise<void>;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -31,11 +36,13 @@ export const useAppStore = create<AppState>((set) => ({
   settings: null,
   logs: [],
   isRefreshing: false,
+  keepAwake: null,
 
   setSnapshot: (snapshot) => set({ snapshot }),
   setHistory: (history) => set({ history }),
   setIsRefreshing: (isRefreshing) => set({ isRefreshing }),
   setLogs: (logs) => set({ logs }),
+  setKeepAwake: (status) => set({ keepAwake: status }),
 
   fetchSettings: async () => {
     try {
@@ -119,6 +126,37 @@ export const useAppStore = create<AppState>((set) => ({
       await invoke("export_history_to_csv", { filePath });
     } catch (error) {
       console.error("Failed to export history CSV:", error);
+      throw error;
+    }
+  },
+
+  fetchKeepAwakeStatus: async () => {
+    try {
+      const status = await invoke<KeepAwakeStatus>("get_keep_awake_status");
+      set({ keepAwake: status });
+      return status;
+    } catch (error) {
+      console.error("Failed to fetch keep-awake status:", error);
+      return null;
+    }
+  },
+
+  startKeepAwake: async (mode, durationMinutes) => {
+    try {
+      const status = await invoke<KeepAwakeStatus>("start_keep_awake", { mode, durationMinutes });
+      set({ keepAwake: status });
+    } catch (error) {
+      console.error("Failed to start keep-awake:", error);
+      throw error;
+    }
+  },
+
+  stopKeepAwake: async () => {
+    try {
+      const status = await invoke<KeepAwakeStatus>("stop_keep_awake");
+      set({ keepAwake: status });
+    } catch (error) {
+      console.error("Failed to stop keep-awake:", error);
       throw error;
     }
   }

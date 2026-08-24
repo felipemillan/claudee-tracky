@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Keep Awake**: prevents the Mac from sleeping (display, system, disk) via `caffeinate`, with a randomized mouse nudge every 10-15s so idle/away detectors register real activity. Runs unlimited or for a set duration (30m-8h), auto-stops on expiry, and self-terminates with the app so no background process is ever left behind. Quick toggle in the tray popup; full control (with duration picker and live countdown) in the Dashboard Overview tab.
 - Menu bar display modes: **Full** (`4h 44m (1%) | Weekly (6%)`), **Compact** (`4:44(1%)|W 6%`), and **Icon Only** — selectable from Settings, applied to the tray immediately on save.
 
 ### Fixed

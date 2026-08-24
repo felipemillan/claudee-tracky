@@ -40,6 +40,9 @@ pub struct UsageSnapshot {
     pub seven_day_sonnet_utilization: Option<u32>,
     pub five_hour_reset_in: Option<String>,
     pub seven_day_reset_in: Option<String>,
+    // Raw RFC3339 reset timestamps, so the UI can tick a live countdown between polls
+    pub five_hour_resets_at: Option<String>,
+    pub seven_day_resets_at: Option<String>,
     pub plan: String,
     pub last_updated: String,
     pub status: String, // "active" | "offline" | "unauthenticated" | "error" | "rate_limited"

@@ -30,6 +30,8 @@ export interface UsageSnapshot {
   seven_day_sonnet_utilization: number | null;
   five_hour_reset_in: string | null;
   seven_day_reset_in: string | null;
+  five_hour_resets_at: string | null;
+  seven_day_resets_at: string | null;
   plan: string;
   last_updated: string;
   status: "active" | "offline" | "unauthenticated" | "error" | "rate_limited";
@@ -50,4 +52,13 @@ export interface LogEntry {
   timestamp: string;
   level: string;
   message: string;
+}
+
+export interface KeepAwakeStatus {
+  active: boolean;
+  mode: "unlimited" | "timed";
+  duration_minutes: number | null;
+  started_at: string | null;
+  expires_at: string | null;
+  remaining_seconds: number | null;
 }

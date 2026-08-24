@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useAppStore } from "../stores/useAppStore";
 import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { listen } from "@tauri-apps/api/event";
+import { formatResetIn } from "../types/resetTime";
 import {
   LayoutDashboard,
   History,
@@ -20,8 +22,10 @@ import {
   EyeOff,
   Moon,
   Sun,
-  Laptop
+  Laptop,
+  Coffee
 } from "lucide-react";
+import { KeepAwakeStatus } from "../types";
 import {
   AreaChart,
   Area,
@@ -51,7 +55,11 @@ export const Dashboard: React.FC = () => {
     fetchLogs,
     forceRefresh,
     fetchCurrentState,
-    exportCsv
+    exportCsv,
+    keepAwake,
+    fetchKeepAwakeStatus,
+    startKeepAwake,
+    stopKeepAwake
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<Tab>("overview");
@@ -72,6 +80,12 @@ export const Dashboard: React.FC = () => {
   const [formMenuBarMode, setFormMenuBarMode] = useState<"full" | "compact" | "icon_only">("full");
 
   const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // Keep Awake widget state
+  const [keepAwakeDurationChoice, setKeepAwakeDurationChoice] = useState<string>("unlimited");
+  const [keepAwakeBusy, setKeepAwakeBusy] = useState(false);
+  const [, setKeepAwakeTick] = useState(0); // forces a re-render every second to refresh the countdown
+  const [, setResetTick] = useState(0); // re-renders every 5s so the reset countdowns stay live between polls
 
   const fetchAnalyticsData = async () => {
     try {
@@ -101,6 +115,7 @@ export const Dashboard: React.FC = () => {
     fetchCurrentState();
     fetchLogs();
     fetchAnalyticsData();
+    fetchKeepAwakeStatus();
 
     // Set theme class
     const updateTheme = (theme: "light" | "dark" | "system") => {
@@ -131,6 +146,69 @@ export const Dashboard: React.FC = () => {
       clearInterval(analyticsInterval);
     };
   }, [fetchSettings, fetchHistory, fetchCurrentState, fetchLogs, settings?.theme]);
+
+  // Stay in sync with keep-awake state changed from the Popup window (or its own timer expiring)
+  useEffect(() => {
+    const unlistenPromise = listen<KeepAwakeStatus>("keep-awake-changed", (event) => {
+      useAppStore.setState({ keepAwake: event.payload });
+    });
+    return () => { unlistenPromise.then((unlisten) => unlisten()); };
+  }, []);
+
+  // Tick once a second while a timed keep-awake session is running, to refresh the countdown display
+  useEffect(() => {
+    if (!keepAwake?.active || keepAwake.mode !== "timed") return;
+    const interval = setInterval(() => setKeepAwakeTick((t) => t + 1), 1000);
+    return () => clearInterval(interval);
+  }, [keepAwake?.active, keepAwake?.mode]);
+
+  // The reset countdowns are derived from raw resets_at timestamps rather than the string
+  // the backend baked at poll time, so they keep ticking between polls. Same 5s cadence as
+  // the popup, so the two windows never disagree about the same countdown.
+  useEffect(() => {
+    const interval = setInterval(() => setResetTick((t) => t + 1), 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const fiveHourResetText = snapshot?.five_hour_resets_at
+    ? formatResetIn(snapshot.five_hour_resets_at)
+    : null;
+  const sevenDayResetText = snapshot?.seven_day_resets_at
+    ? formatResetIn(snapshot.seven_day_resets_at)
+    : null;
+
+  // Recomputed on every render — the 1s ticker above re-renders this component while a
+  // timed session is active, which is the only time this value needs to change.
+  const keepAwakeRemainingSeconds =
+    keepAwake?.active && keepAwake.mode === "timed" && keepAwake.expires_at
+      ? Math.max(0, Math.floor((new Date(keepAwake.expires_at).getTime() - Date.now()) / 1000))
+      : null;
+
+  const formatDurationShort = (totalSeconds: number): string => {
+    const h = Math.floor(totalSeconds / 3600);
+    const m = Math.floor((totalSeconds % 3600) / 60);
+    const s = totalSeconds % 60;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  };
+
+  const handleToggleKeepAwake = async () => {
+    setKeepAwakeBusy(true);
+    try {
+      if (keepAwake?.active) {
+        await stopKeepAwake();
+      } else if (keepAwakeDurationChoice === "unlimited") {
+        await startKeepAwake("unlimited");
+      } else {
+        await startKeepAwake("timed", Number(keepAwakeDurationChoice));
+      }
+    } catch (err) {
+      console.error("Failed to toggle keep-awake:", err);
+    } finally {
+      setKeepAwakeBusy(false);
+    }
+  };
 
   // Handle theme changes
   useEffect(() => {
@@ -360,6 +438,61 @@ export const Dashboard: React.FC = () => {
           {/* TAB: OVERVIEW */}
           {activeTab === "overview" && (
             <div className="space-y-6">
+              {/* Keep Awake */}
+              <div className="rounded-xl p-4" style={{ backgroundColor: "var(--card-bg-color)", border: "1px solid var(--border-color)" }}>
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div className="flex items-center gap-3">
+                    <div className="rounded-lg p-2 flex items-center justify-center" style={{ backgroundColor: keepAwake?.active ? "var(--accent-color)" : "var(--background-color)", border: "1px solid var(--border-color)" }}>
+                      <Coffee className="w-4 h-4" color={keepAwake?.active ? "#fff" : "var(--text-secondary)"} />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold">Keep Awake</div>
+                      <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                        {keepAwake?.active
+                          ? keepAwake.mode === "timed"
+                            ? `Active — turns off automatically in ${formatDurationShort(keepAwakeRemainingSeconds ?? 0)}`
+                            : "Active — stays on until you turn it off"
+                          : "Prevents display/system/disk sleep and nudges the mouse every 10–15s"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {!keepAwake?.active && (
+                      <select
+                        value={keepAwakeDurationChoice}
+                        onChange={(e) => setKeepAwakeDurationChoice(e.target.value)}
+                        className="rounded-lg text-xs p-1.5 focus:outline-none transition-all"
+                        style={{ backgroundColor: "var(--background-color)", border: "1px solid var(--border-color)", color: "var(--text-primary)" }}
+                      >
+                        <option value="unlimited">Unlimited</option>
+                        <option value="30">30 minutes</option>
+                        <option value="60">1 hour</option>
+                        <option value="120">2 hours</option>
+                        <option value="240">4 hours</option>
+                        <option value="480">8 hours</option>
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleToggleKeepAwake}
+                      disabled={keepAwakeBusy}
+                      className="px-4 py-1.5 text-xs font-semibold rounded-lg hover:opacity-90 active:opacity-80 transition-all cursor-pointer disabled:opacity-50"
+                      style={
+                        keepAwake?.active
+                          ? { backgroundColor: "transparent", border: "1px solid var(--border-color)", color: "var(--text-secondary)" }
+                          : { backgroundColor: "var(--accent-color)", color: "#fff" }
+                      }
+                    >
+                      {keepAwake?.active ? "Turn Off" : "Turn On"}
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[10px] mt-3 pt-3" style={{ color: "var(--text-secondary)", borderTop: "1px solid var(--border-color)" }}>
+                  If the mouse doesn't visibly move once enabled, grant Accessibility access in System Settings → Privacy &amp; Security → Accessibility. Sleep prevention works either way; the permission is only needed for the mouse nudge to register as activity.
+                </div>
+              </div>
+
               {/* Status Warning Banner */}
               {snapshot?.status === "unauthenticated" && (
                 <div className="flex items-start gap-3 bg-red-950/30 border border-red-800/40 rounded-xl p-4 text-xs text-red-300">
@@ -388,7 +521,7 @@ export const Dashboard: React.FC = () => {
                   </div>
                   <div className="text-[10px] font-mono flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
                     <span>Resets in:</span>
-                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>{snapshot?.five_hour_reset_in ?? "N/A"}</span>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>{fiveHourResetText ?? snapshot?.five_hour_reset_in ?? "N/A"}</span>
                   </div>
                 </div>
 
@@ -404,7 +537,7 @@ export const Dashboard: React.FC = () => {
                   </div>
                   <div className="text-[10px] font-mono flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
                     <span>Resets in:</span>
-                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>{snapshot?.seven_day_reset_in ?? "N/A"}</span>
+                    <span className="font-semibold" style={{ color: "var(--text-primary)" }}>{sevenDayResetText ?? snapshot?.seven_day_reset_in ?? "N/A"}</span>
                   </div>
                 </div>
 

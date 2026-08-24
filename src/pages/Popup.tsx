@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from "react";
 import { useAppStore } from "../stores/useAppStore";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   BarChart3,
   RotateCw,
   Info,
   Power,
-  ShieldAlert
+  ShieldAlert,
+  Coffee
 } from "lucide-react";
+import { KeepAwakeStatus } from "../types";
+import { formatResetIn } from "../types/resetTime";
 
 export const Popup: React.FC = () => {
   const {
@@ -16,13 +20,39 @@ export const Popup: React.FC = () => {
     isRefreshing,
     forceRefresh,
     fetchCurrentState,
+    keepAwake,
+    fetchKeepAwakeStatus,
+    startKeepAwake,
+    stopKeepAwake,
   } = useAppStore();
 
   const [timeDiffText, setTimeDiffText] = useState("just now");
+  const [quitError, setQuitError] = useState<string | null>(null);
+  const [fiveHourResetText, setFiveHourResetText] = useState<string | null>(null);
+  const [sevenDayResetText, setSevenDayResetText] = useState<string | null>(null);
 
   useEffect(() => {
     fetchCurrentState();
-  }, [fetchCurrentState]);
+    fetchKeepAwakeStatus();
+  }, [fetchCurrentState, fetchKeepAwakeStatus]);
+
+  // Stay in sync with keep-awake state changed from the Dashboard window (or its own timer expiring)
+  useEffect(() => {
+    const unlistenPromise = listen<KeepAwakeStatus>("keep-awake-changed", (event) => {
+      useAppStore.setState({ keepAwake: event.payload });
+    });
+    return () => { unlistenPromise.then((unlisten) => unlisten()); };
+  }, []);
+
+  const handleToggleKeepAwake = async () => {
+    try {
+      if (keepAwake?.active) {
+        await stopKeepAwake();
+      } else {
+        await startKeepAwake("unlimited");
+      }
+    } catch (err) { console.error(err); }
+  };
 
   // Auto-hide popup when window loses focus (user clicks outside).
   // Uses a 300ms debounce to avoid the macOS tray click-release race condition.
@@ -56,7 +86,7 @@ export const Popup: React.FC = () => {
     };
   }, []);
 
-  // Compute live relative time elapsed text
+  // Compute live relative time elapsed text, plus the live reset countdowns
   useEffect(() => {
     if (!snapshot?.last_updated) return;
     const updateText = () => {
@@ -64,11 +94,14 @@ export const Popup: React.FC = () => {
       if (elapsed < 10) setTimeDiffText("just now");
       else if (elapsed < 60) setTimeDiffText(`${elapsed}s ago`);
       else setTimeDiffText(`${Math.floor(elapsed / 60)}m ago`);
+
+      setFiveHourResetText(snapshot.five_hour_resets_at ? formatResetIn(snapshot.five_hour_resets_at) : null);
+      setSevenDayResetText(snapshot.seven_day_resets_at ? formatResetIn(snapshot.seven_day_resets_at) : null);
     };
     updateText();
     const timer = setInterval(updateText, 5000);
     return () => clearInterval(timer);
-  }, [snapshot?.last_updated]);
+  }, [snapshot?.last_updated, snapshot?.five_hour_resets_at, snapshot?.seven_day_resets_at]);
 
   const handleOpenDashboard = async () => {
     try { await invoke("open_dashboard_window"); } catch (err) { console.error(err); }
@@ -82,7 +115,10 @@ export const Popup: React.FC = () => {
     try {
       const process = await import("@tauri-apps/plugin-process");
       await process.exit(0);
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      console.error(err);
+      setQuitError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const fiveHour = snapshot?.five_hour_utilization ?? 0;
@@ -167,7 +203,7 @@ export const Popup: React.FC = () => {
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "#8e8e93", marginTop: 4 }}>
                     <span>{fiveHour}% used</span>
-                    <span>Resets in {snapshot?.five_hour_reset_in ?? "N/A"}</span>
+                    <span>Resets in {fiveHourResetText ?? snapshot?.five_hour_reset_in ?? "N/A"}</span>
                   </div>
                 </div>
 
@@ -179,7 +215,7 @@ export const Popup: React.FC = () => {
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "#8e8e93", marginTop: 4 }}>
                     <span>{sevenDay}% used</span>
-                    <span>Resets in {snapshot?.seven_day_reset_in ?? "N/A"}</span>
+                    <span>Resets in {sevenDayResetText ?? snapshot?.seven_day_reset_in ?? "N/A"}</span>
                   </div>
                 </div>
               </div>
@@ -242,9 +278,22 @@ export const Popup: React.FC = () => {
           <div style={{ display: "flex", gap: 8 }}>
             <MenuItemButton icon={<BarChart3 style={{ width: 14, height: 14 }} />} label="Dashboard" onClick={handleOpenDashboard} />
             <MenuItemButton icon={<RotateCw style={{ width: 14, height: 14, ...(isRefreshing ? { animation: "spin 1s linear infinite" } : {}) }} />} label="Refresh" onClick={() => forceRefresh()} disabled={isRefreshing} />
+            <MenuItemButton
+              icon={<Coffee style={{ width: 14, height: 14 }} />}
+              label={keepAwake?.active ? "Awake" : "Keep Awake"}
+              onClick={handleToggleKeepAwake}
+              variant={keepAwake?.active ? "active" : "normal"}
+              title={keepAwake?.active ? "Click to turn off. Timed sessions can be set from the Dashboard." : "Keep the Mac awake indefinitely. For a timed session, use the Dashboard."}
+            />
             <MenuItemButton icon={<Info style={{ width: 14, height: 14 }} />} label="About" onClick={handleOpenClaude} />
           </div>
-          <MenuItemButton icon={<Power style={{ width: 14, height: 14 }} />} label="Quit" onClick={handleQuit} variant="danger" />
+          <MenuItemButton
+            icon={<Power style={{ width: 14, height: 14 }} />}
+            label={quitError ? "Quit failed" : "Quit"}
+            onClick={handleQuit}
+            variant="danger"
+            title={quitError ?? undefined}
+          />
         </div>
 
       </div>
@@ -258,18 +307,21 @@ const MenuItemButton: React.FC<{
   label: string;
   onClick: () => void;
   disabled?: boolean;
-  variant?: "normal" | "danger";
-}> = ({ icon, label, onClick, disabled, variant = "normal" }) => {
+  variant?: "normal" | "danger" | "active";
+  title?: string;
+}> = ({ icon, label, onClick, disabled, variant = "normal", title }) => {
   const [isHovered, setIsHovered] = useState(false);
-  
-  const baseBg = "rgba(255,255,255,0.03)";
-  const hoverBg = variant === "danger" ? "rgba(255, 107, 107, 0.15)" : "rgba(255,255,255,0.07)";
+
+  const baseBg = variant === "active" ? "rgba(212, 118, 78, 0.18)" : "rgba(255,255,255,0.03)";
+  const hoverBg = variant === "danger" ? "rgba(255, 107, 107, 0.15)" : variant === "active" ? "rgba(212, 118, 78, 0.28)" : "rgba(255,255,255,0.07)";
   const activeColor = variant === "danger" ? "#ff6b6b" : "#f5f5f5";
-  
+  const baseColor = variant === "active" ? "#e29875" : "#a5a5a5";
+
   return (
     <button
       onClick={onClick}
       disabled={disabled}
+      title={title}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -280,7 +332,7 @@ const MenuItemButton: React.FC<{
         borderRadius: 6,
         background: isHovered ? hoverBg : baseBg,
         border: "none",
-        color: isHovered ? activeColor : "#a5a5a5",
+        color: isHovered ? activeColor : baseColor,
         cursor: disabled ? "default" : "pointer",
         fontSize: 11,
         fontWeight: 500,
