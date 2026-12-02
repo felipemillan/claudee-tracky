@@ -1,0 +1,8 @@
+{"type":"session_meta","id":"abc123","timestamp":"2026-09-12T09:00:00Z","model":"gpt-5-codex","cwd":"/Users/admin/project"}
+{"type":"turn_started","timestamp":"2026-09-12T09:00:05Z"}
+{"type":"function_call","timestamp":"2026-09-12T09:00:07Z","name":"shell","arguments":"{\"command\":[\"ls\"]}"}
+{"type":"function_call_output","timestamp":"2026-09-12T09:00:08Z","output":"file1\nfile2"}
+{"type":"agent_message","timestamp":"2026-09-12T09:00:12Z","usage":{"input_tokens":1200,"cached_input_tokens":400,"output_tokens":300,"reasoning_tokens":150}}
+{"type":"function_call","timestamp":"2026-09-12T09:02:00Z","name":"apply_patch","arguments":"{}"}
+{"type":"agent_message","timestamp":"2026-09-12T09:02:30Z","usage":{"input_tokens":800,"cached_input_tokens":0,"output_tokens":500,"reasoning_tokens":50}}
+{"type":"turn_completed","timestamp":"2026-09-12T09:02:31Z"}

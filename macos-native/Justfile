@@ -1,0 +1,29 @@
+app_name := "Tracky"
+bundle_id := "com.fmillan.tracky"
+build_dir := ".build/release"
+app_bundle := build_dir / (app_name + ".app")
+
+# Build a release binary.
+build:
+    swift build -c release
+
+# Build and run the executable directly (no .app bundle, useful for iteration).
+run:
+    swift run
+
+# Assemble a signed .app bundle from the release build.
+bundle: build
+    rm -rf {{app_bundle}}
+    mkdir -p {{app_bundle}}/Contents/MacOS
+    mkdir -p {{app_bundle}}/Contents/Resources
+    cp {{build_dir}}/{{app_name}} {{app_bundle}}/Contents/MacOS/{{app_name}}
+    cp Resources/Info.plist {{app_bundle}}/Contents/Info.plist
+    codesign --force --deep --sign - \
+        --entitlements Resources/{{app_name}}.entitlements \
+        {{app_bundle}}
+    @echo "Bundled: {{app_bundle}}"
+
+# Remove build artifacts.
+clean:
+    rm -rf .build
+    rm -rf {{build_dir}}/{{app_name}}.app

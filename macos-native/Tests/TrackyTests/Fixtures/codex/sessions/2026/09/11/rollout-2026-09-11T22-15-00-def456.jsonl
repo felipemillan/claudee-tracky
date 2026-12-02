@@ -1,0 +1,7 @@
+{"record_type":"meta","thread_id":"def456","created_at":1789000000,"model_name":"gpt-5.1-codex-mini"}
+this is not json at all, just a stray line that must be skipped
+{"unexpected_shape": {"nested": [1,2,3]}}
+{"record_type":"tool_call","time":1789000010,"prompt_tokens":50,"completion_tokens":10}
+
+{"record_type":"message","time":1789000042.5,"input_tokens":"not-a-number","output_tokens":75}
+{"record_type":"message","time":1789000100,"input_tokens":900,"output_tokens":220,"cache_read_input_tokens":600}

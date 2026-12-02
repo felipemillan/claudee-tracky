@@ -1,0 +1,1 @@
+Not a rollout file — should be ignored by parseAllSessions (wrong name/extension).
